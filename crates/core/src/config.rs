@@ -58,6 +58,17 @@ choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
+impl Theme {
+    /// The Windows dark mode this theme asks for, or `None` to follow Windows.
+    pub fn system_dark(self) -> Option<bool> {
+        match self {
+            Theme::Dark => Some(true),
+            Theme::Light => Some(false),
+            Theme::Auto => None,
+        }
+    }
+}
+
 impl Size {
     pub fn factor(self) -> f32 {
         match self {
@@ -480,6 +491,13 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn choosing_a_theme_sets_windows_mode() {
+        assert_eq!(Theme::Dark.system_dark(), Some(true));
+        assert_eq!(Theme::Light.system_dark(), Some(false));
+        assert_eq!(Theme::Auto.system_dark(), None);
+    }
+
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");
