@@ -167,15 +167,16 @@ pub fn typed_languages() -> Vec<String> {
     let n = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutList(Some(&mut all)) };
     all.iter().take(n.max(0) as usize).map(|k| language_name(k.0 as usize as u16)).collect()
 }
+const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
 pub fn system_look() -> SystemLook {
-    const P: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     unsafe {
         let mut anim = BOOL(1);
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut anim as *mut _ as _), Default::default());
         let h24 = reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sShortTime").is_none_or(|f| f.contains('H'));
         SystemLook {
-            dark: reg_u32(HKEY_CURRENT_USER, P, "SystemUsesLightTheme") != Some(1),
-            transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
+            dark: reg_u32(HKEY_CURRENT_USER, PERSONALIZE, "SystemUsesLightTheme") != Some(1),
+            transparency: reg_u32(HKEY_CURRENT_USER, PERSONALIZE, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
             h24,
             language: smooth_core::i18n::detect(&ui_language()),
@@ -183,6 +184,19 @@ pub fn system_look() -> SystemLook {
             accent: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").map(|c| c.swap_bytes() >> 8),
         }
     }
+}
+/// Switch Windows itself between dark and light, for apps and the shell alike.
+pub fn set_system_dark(dark: bool) -> Result<()> {
+    let light = u32::from(!dark);
+    let apps = reg_set_u32(HKEY_CURRENT_USER, PERSONALIZE, "AppsUseLightTheme", light);
+    let sys = reg_set_u32(HKEY_CURRENT_USER, PERSONALIZE, "SystemUsesLightTheme", light);
+    apps.and(sys)?;
+    // Windows and other programs watch for this broadcast to reload their colours.
+    let area = w!("ImmersiveColorSet");
+    unsafe {
+        let _ = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(area.as_ptr() as isize), SMTO_ABORTIFHUNG, 200, None);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -396,5 +410,26 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    #[test]
+    #[ignore = "switches the Windows theme on this machine"]
+    fn set_system_dark_switches_windows() {
+        use super::*;
+        let (apps, sys) = (reg_u32(HKEY_CURRENT_USER, PERSONALIZE, "AppsUseLightTheme"), reg_u32(HKEY_CURRENT_USER, PERSONALIZE, "SystemUsesLightTheme"));
+        let mut ok = true;
+        for dark in [false, true] {
+            let light = u32::from(!dark);
+            ok &= set_system_dark(dark).is_ok();
+            ok &= reg_u32(HKEY_CURRENT_USER, PERSONALIZE, "AppsUseLightTheme") == Some(light);
+            ok &= reg_u32(HKEY_CURRENT_USER, PERSONALIZE, "SystemUsesLightTheme") == Some(light);
+            ok &= system_look().dark == dark;
+        }
+        if let Some(v) = apps {
+            let _ = reg_set_u32(HKEY_CURRENT_USER, PERSONALIZE, "AppsUseLightTheme", v);
+        }
+        if let Some(v) = sys {
+            let _ = reg_set_u32(HKEY_CURRENT_USER, PERSONALIZE, "SystemUsesLightTheme", v);
+        }
+        assert!(ok);
     }
 }

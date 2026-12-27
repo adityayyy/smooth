@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -959,8 +959,12 @@ impl App {
             }
             Msg::Net(n) => {
                 if st.net != n {
+                    let connected = st.net.devices.iter().map(|d| (d.addr, d.connected)).ne(n.devices.iter().map(|d| (d.addr, d.connected)));
                     st.net = n;
                     self.dirty |= topic::NET;
+                    if connected {
+                        let _ = self.to.audio.send(audio::Cmd::Refresh);
+                    }
                 }
             }
             Msg::Screens(v) => {
@@ -1178,11 +1182,7 @@ impl App {
         smooth_core::i18n::set_language(smooth_core::i18n::resolve(&cfg.general.language, sys.language));
         smooth_core::i18n::set_typed(&util::typed_languages());
         self.gfx.shared.set_locale(smooth_core::i18n::tag());
-        let dark = match cfg.look.theme {
-            Theme::Dark => true,
-            Theme::Light => false,
-            Theme::Auto => sys.dark,
-        };
+        let dark = cfg.look.theme.system_dark().unwrap_or(sys.dark);
         let accent = match cfg.look.accent.as_str() {
             "windows" => sys.accent.map(|c| smooth_core::color::readable(smooth_core::color::rgb(c))),
             c => Color::parse(c),
@@ -2117,6 +2117,13 @@ impl App {
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
+            }
+            if was.look.theme != now.look.theme {
+                if let Some(dark) = now.look.theme.system_dark() {
+                    if let Err(e) = util::set_system_dark(dark) {
+                        self.say(tr("That did not work"), &e.message());
+                    }
+                }
             }
             self.look();
             if was.look.glass != now.look.glass {
