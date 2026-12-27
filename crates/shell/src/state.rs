@@ -206,6 +206,7 @@ pub enum Act {
     Session(Session),
     Wifi(bool),
     RefreshWifi,
+    BatterySaver(bool),
     Bluetooth(bool),
     BtToggle(u64, bool),
     Connect(String, bool),
