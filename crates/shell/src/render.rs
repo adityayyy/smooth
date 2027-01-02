@@ -67,12 +67,22 @@ pub fn run(args: &[String]) -> Result<()> {
                 if has("light") { [0xfffaef, 0x3d3d3d, 0x903909, 0xfff5e3, 0x1c5e75] } else { [0x000000, 0xffffff, 0xd6b4fd, 0x2b2b2b, 0x8080ff] }.map(rgb);
             st.contrast = Some(Contrast { window, text, highlight, highlight_text, link });
         }
+        let name = args.first().map_or("bar", |s| s.as_str());
+        if let Some(dir) = name.strip_prefix("ext:") {
+            let set: Vec<(&str, &str)> = args.iter().filter_map(|a| a.strip_prefix("with=")?.split_once('=')).collect();
+            // Of several the last one is looked at.
+            for dir in dir.split(';') {
+                if let Err(e) = crate::ext::rehearse(&mut st, std::path::Path::new(dir), &set, val("sample").map(std::path::Path::new), val("typed")) {
+                    eprintln!("{dir}: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         st.colour(st.pal.dark, st.accent);
         if !st.cfg.status.names_keyboard(&[1, 2]) {
             st.keyboard = Default::default();
         }
-        gfx.shared.set_family(&st.cfg.look.font);
-        let name = args.first().map_or("bar", |s| s.as_str());
+        gfx.shared.set_family(st.font());
         if name == "menu-fonts" {
             st.fonts = gfx.shared.families();
         }
@@ -95,7 +105,8 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
-        let Some(list) = pick(&mut st, name) else {
+        let list = if name.starts_with("ext:") { of_extension(&mut st, val("view"), val("typed")) } else { pick(&mut st, name) };
+        let Some(list) = list else {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
         };
@@ -137,6 +148,43 @@ fn sing(st: &mut State) {
 fn over(st: &State) -> Toast {
     let note = os::notify::Note { app: smooth_core::APP.into(), aumid: String::new(), title: tr("Time is up").into(), body: smooth_core::i18n::exact(600), source: None, ..st.notes[0].clone() };
     Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Timer(false) }
+}
+
+/// What to look at of an extension that has been rehearsed: `island`, `panel`, `search`, `consent`, `sure`, `settings` or any other
+/// view, and without a word whatever it adds first.
+fn of_extension(st: &mut State, view: Option<&str>, typed: Option<&str>) -> Option<Vec<What>> {
+    let e = st.exts.all.last()?;
+    let m = e.manifest.clone();
+    let part = m.islands.first().map(|i| Island::Extension(e.part(&i.id)));
+    let usual = match m.replaces.first() {
+        Some(v) => v,
+        None if m.islands.first().is_some_and(|i| i.panel) => "panel",
+        None if part.is_some() => "island",
+        None if typed.is_some() => "search",
+        None => "home",
+    };
+    Some(vec![match view.unwrap_or(usual) {
+        "island" => return Some(vec![]),
+        "panel" => What::Widget(part?),
+        "search" => {
+            let text = format!("{}{}", m.search.as_ref().map_or("", |s| &s.prefix), typed.unwrap_or_default());
+            st.drafts.insert(Field::Search, TextBox::new(&text));
+            st.field = Some(Field::Search);
+            st.results = crate::search::results(st, &text);
+            What::Start
+        }
+        "consent" | "sure" => {
+            st.exts.offer =
+                Some(crate::ext::Offer { manifest: m, dir: e.dir.clone(), sure: view == Some("sure"), more: false, verified: (view != Some("sure") && typed == Some("verified")).then_some(true) });
+            What::Consent
+        }
+        "settings" => {
+            st.exts.unfolded = Some(e.name);
+            st.drafts.extend(m.settings.iter().map(|s| (Field::ExtSetting(e.name, smooth_core::ext::Name::new(&s.key)), TextBox::new(e.record.value(s)))));
+            What::Settings(Page::Extensions)
+        }
+        other => return pick(st, other),
+    }])
 }
 
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
@@ -781,7 +829,7 @@ fn agent(title: &str, phase: Phase) -> Agent {
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
-    let shadow = if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 } * if st.pal.dark { 0.018 } else { 0.007 };
+    let shadow = if st.pal.edge.is_some() { 0.0 } else { st.shadows() } * if st.pal.dark { 0.018 } else { 0.007 };
     for i in (1..=14).rev().filter(|_| shadow > 0.0) {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(shadow));

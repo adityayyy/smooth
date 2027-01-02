@@ -1,6 +1,8 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
 pub mod clips;
+pub mod consent;
+pub mod ext;
 pub mod home;
 pub mod marks;
 pub mod menu;
@@ -52,6 +54,8 @@ pub mod topic {
     pub const KEYBOARD: u32 = 1 << 28;
     /// Another second on the clock of the bar.
     pub const SECOND: u32 = 1 << 29;
+    /// What the extensions show.
+    pub const EXT: u32 = 1 << 31;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -77,20 +81,27 @@ pub fn title(st: &State, w: &What) -> String {
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(Menu::End(p)) => menu::ending(st, p),
+        What::Menu(Menu::Forget(n)) => menu::forgetting(st, *n),
+        What::Consent => st.exts.offer.as_ref().map_or(String::new(), |o| o.manifest.name.clone()),
         What::Menu(Menu::Reset(p)) => settings::reset(*p).0.into(),
         What::Menu(Menu::Keyboard) => tr("Keyboard language").into(),
         What::Menu(Menu::Desktops) => tr("Virtual desktops").into(),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::Note => tr("Notifications").into(),
-        What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
+        What::Island(i) | What::Widget(i) => settings::island_name(st, *i),
     }
 }
 
-pub fn topics(w: &What) -> u32 {
+/// When it has to be painted again. What an extension draws also changes with it.
+pub fn topics(st: &State, w: &What) -> u32 {
+    own_topics(w) | if st.exts.of(w).is_some() { topic::EXT | topic::EDIT | topic::ICONS | topic::VIEW } else { 0 }
+}
+fn own_topics(w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
+        What::Island(I::Extension(_)) | What::Widget(I::Extension(_)) => EXT | ICONS | VIEW | EDIT,
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | KEYBOARD | WEATHER,
         What::Island(I::Status) => CLOCK | SECOND | NET | SOUND | POWER | WEATHER | PRIVACY | KEYBOARD,
         What::Island(I::Tray) | What::Widget(I::Tray) => TRAY | ICONS,
@@ -126,7 +137,9 @@ pub fn topics(w: &What) -> u32 {
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::Note => NOTES | ICONS,
+        What::Settings(Page::Extensions) => VIEW | EDIT | ICONS | UPDATE | PLAYERS | EXT,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE | PLAYERS,
+        What::Consent => VIEW | ICONS,
     }
 }
 
@@ -162,6 +175,10 @@ pub fn change(old: &Key, new: &Key) -> Change {
 pub fn key(st: &State, w: &What, monitor: isize) -> Key {
     use smooth_core::config::Island as I;
     let (shell, content) = match w {
+        What::Island(I::Extension(p)) => (format!("{p:?}"), String::new()),
+        // Another owner of the same view is another page.
+        w if st.exts.of(w).is_some() => (format!("{w:?} by an extension"), String::new()),
+        What::Consent => (format!("consent{}", st.exts.offer.as_ref().is_some_and(|o| o.sure)), String::new()),
         What::Island(I::Pill) => (
             match st.pill(monitor) {
                 Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| if t.duration > 0.0 { t.title.as_str() } else { t.app.as_str() })),
@@ -201,6 +218,11 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
 
 /// Size in units of the interface, before scaling.
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
+    if !matches!(w, What::Island(_)) {
+        if let Some(s) = ext::size(st, sh, ctx, w) {
+            return s;
+        }
+    }
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
@@ -221,6 +243,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(640.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
+        What::Consent => consent::size(st, sh, ctx),
     }
 }
 
@@ -243,10 +266,13 @@ pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
         What::Widget(_) | What::Weather | What::Calendar | What::Windows(_) | What::Note => 24.0,
         _ => 28.0,
     };
-    round * st.cfg.look.corners / 100.0
+    round * st.corners()
 }
 
 pub fn draw(ui: &mut Ui, w: &What) {
+    if !matches!(w, What::Island(_)) && ext::draw(ui, w) {
+        return;
+    }
     match w {
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
@@ -273,6 +299,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
+        What::Consent => consent::draw(ui),
     }
 }
 
@@ -280,7 +307,11 @@ pub use bar::singing;
 pub use home::{crowded_out, day, day_row};
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
 pub fn body(ui: &mut Ui, w: &What) {
+    if ext::body(ui, w) {
+        return;
+    }
     match w {
+        What::Consent => consent::body(ui),
         What::Home | What::Player => home::body(ui),
         What::Start => start::body(ui),
         What::StartFolder(_) => start::folder_body(ui),

@@ -144,6 +144,20 @@ pub fn refresh() {
     let _ = util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, "EstimatedSize", size);
 }
 
+const LINKS: &str = r"Software\Classes\smooth";
+/// Links that begin with `smooth://` lead to the installed copy.
+pub fn take_links() {
+    if !installed() {
+        return;
+    }
+    let (open, line) = (format!(r"{LINKS}\shell\open\command"), format!("\"{}\" --link \"%1\"", exe().display()));
+    if util::reg_text(HKEY_CURRENT_USER, &open, "").as_deref() != Some(&line) {
+        for (path, name, value) in [(LINKS, "", "URL:Smooth"), (LINKS, "URL Protocol", ""), (&open, "", &line)] {
+            let _ = util::reg_set_text(HKEY_CURRENT_USER, path, name, value);
+        }
+    }
+}
+
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
@@ -164,6 +178,7 @@ pub fn uninstall() -> Done {
     let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
+    util::reg_delete_tree(HKEY_CURRENT_USER, LINKS);
     // A folder chosen by a variable may hold more than our files.
     let ours = std::env::var_os("SMOOTH_HOME").is_none() && util::data_dir().exists();
     if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {

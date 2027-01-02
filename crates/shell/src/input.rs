@@ -449,6 +449,7 @@ impl App {
             let chosen = over.filter(|_| !self.st.cfg.switcher.by_click);
             if let Some(i) = self.st.switch.iter().position(|x| Some(*x) == chosen).filter(|i| *i != self.st.selected) {
                 self.st.selected = i;
+                self.tell_switcher(false);
                 self.dirty |= topic::VIEW;
             }
         }
@@ -961,6 +962,7 @@ impl App {
             Slide::Recent => self.set(|c| c.bar.recent = (Bar::RECENT_MAX as f32 * v).round() as u8),
             Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
+            Slide::Ext(n, id) => self.slid(*n, *id, v),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }
@@ -1326,7 +1328,7 @@ impl App {
     }
     /// Typing into a field; `true` when it changed the text.
     fn edit_key(&mut self, f: Field, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
-        let host = self.link_host();
+        let (host, secret) = (self.link_host(), self.st.secret(f));
         let k = if self.reads_left(f) { turned(k) } else { k };
         let t = self.st.drafts.entry(f).or_default();
         let before = t.text.clone();
@@ -1341,7 +1343,7 @@ impl App {
             VK_C | VK_X | VK_INSERT if ctrl => {
                 let s = t.selected();
                 // A password is never copied out.
-                if !s.is_empty() && f != Field::WifiPassword {
+                if !s.is_empty() && !secret {
                     clipboard::write(host, &clipboard::Clip::Text(s));
                     if k == VK_X {
                         t.insert("");
@@ -1427,8 +1429,10 @@ impl App {
     /// The text of a field is different now.
     pub fn edited(&mut self, f: Field) {
         match f {
+            Field::Ext(n, id) => self.typed_for(n, id, false),
             Field::Search => {
                 let q = self.st.query(f).into_owned();
+                self.ask_extensions(&q);
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, &q), 0);
                 self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
@@ -1928,6 +1932,7 @@ impl App {
         st.switch = list.clone();
         self.switch_all = list;
         st.drafts.remove(&Field::Filter);
+        self.tell_switcher(true);
         // A quick press switches at once, without showing anything.
         self.after(Tick::Switcher, 90);
     }
@@ -1944,6 +1949,7 @@ impl App {
             let at = self.pointer();
             smooth_core::tasks::hold_switcher_hover(&mut self.switch_cursor, &mut self.st.pointed, at);
         }
+        self.tell_switcher(false);
         self.dirty |= topic::VIEW;
     }
     pub fn open_switcher(&mut self) {
@@ -1994,6 +2000,7 @@ impl App {
         }
         self.switch_all.retain(|x| *x != h);
         self.st.selected = smooth_core::tasks::leave(&mut self.st.switch, self.st.selected, h);
+        self.tell_switcher(true);
         self.dirty |= topic::VIEW;
         if self.switch_all.is_empty() {
             self.cancel_switch();
@@ -2049,15 +2056,15 @@ impl App {
     fn go_switcher(&mut self, dy: f32) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        // The windows come first, in their order; behind them is the button of the one that is pointed at.
-        let windows = &s.page.out.spots[..self.st.switch.len().min(s.page.out.spots.len())];
-        let Some(here) = windows.get(self.st.selected).map(|s| s.r) else { return };
-        let best = windows.iter().enumerate().filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
+        let of = |h: &isize| s.page.out.spots.iter().find(|s| matches!(s.act, Act::Window(w) if w == *h)).map(|s| s.r);
+        let windows: Vec<(usize, Rect)> = self.st.switch.iter().enumerate().filter_map(|(i, h)| Some((i, of(h)?))).collect();
+        let Some(here) = windows.iter().find(|w| w.0 == self.st.selected).map(|w| w.1) else { return };
+        let best = windows.iter().filter(|(_, r)| (r.y - here.y) * dy > 1.0).min_by(|a, b| {
             let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
-            d(&a.1.r).total_cmp(&d(&b.1.r))
+            d(&a.1).total_cmp(&d(&b.1))
         });
         if let Some((i, _)) = best {
-            self.keyboard_select(i);
+            self.keyboard_select(*i);
         }
     }
     fn filter_switcher(&mut self) {
@@ -2074,6 +2081,7 @@ impl App {
         let v: Vec<isize> = self.switch_all.iter().filter(|h| fits(h)).copied().collect();
         self.st.switch = v;
         self.keyboard_select(0);
+        self.tell_switcher(true);
         self.dirty |= topic::EDIT;
         if self.waiting(Tick::Switcher) {
             self.later(Tick::Switcher, 0);

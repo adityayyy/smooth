@@ -108,6 +108,9 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+    if let Island::Extension(p) = i {
+        return super::ext::island_size(st, sh, p);
+    }
     let mut f = Flow::new(None, sh, st, ctx, i);
     island(&mut f, st, ctx, i);
     f.size()
@@ -131,6 +134,9 @@ pub fn pill_height(st: &State, monitor: isize) -> f32 {
     }
 }
 pub fn draw(ui: &mut Ui, i: Island) {
+    if let Island::Extension(p) = i {
+        return super::ext::island(ui, p);
+    }
     let (st, ctx) = (ui.st, ui.ctx);
     let (sh, upright) = (ui.p.shared(), st.cfg.bar.edge.upright());
     if let Some(whole) = whole(st, i, ctx.monitor) {
@@ -162,7 +168,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
     // The highlights inside are as round as the island around them. Those in the pill stay: some of its buttons have a shape of their own.
     if i != Island::Pill {
         for s in &mut ui.out.spots[whole..] {
-            s.glow = s.glow.map(|r| r * st.cfg.look.corners / 100.0);
+            s.glow = s.glow.map(|r| r * st.corners());
         }
     }
 }
@@ -266,8 +272,8 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray | Island::Desktops => None,
+        Island::ShowDesktop => Some((super::settings::island_name(st, i), Act::ShowDesktop)),
+        Island::Status | Island::Apps | Island::Tray | Island::Desktops | Island::Extension(_) => None,
     }
 }
 
@@ -1093,7 +1099,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             };
             ui.out.sprites.push(Sprite { key: key.clone(), r: icon, draw, badge, magnify: true });
             if alert {
-                ui.p.fill(cell(r, edge, 36.0, 34.0), 11.0 * st.cfg.look.corners / 100.0, c.warn.alpha(0.22));
+                ui.p.fill(cell(r, edge, 36.0, 34.0), 11.0 * st.corners(), c.warn.alpha(0.22));
             }
             if let Some(p) = progress {
                 // The dot grows along a line below it, or next to it from the bottom up. It comes first, since each goes

@@ -83,6 +83,7 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::Only(_)
             | Act::RestartExplorer
             | Act::Keyboard(_)
+            | Act::Extension(..)
     )
 }
 
@@ -775,6 +776,15 @@ impl App {
                     crate::update::fetch(&self.link, r, self.run.trial);
                 }
             }
+            Act::Tap(t) => self.tap(t),
+            Act::Extension(n, what) => self.with_extension(n, what),
+            Act::AddListed(id) => self.add_listed(&id),
+            Act::LookAtList => self.look_at_list(),
+            Act::AddExtension => {
+                self.close(false);
+                jobs::choose_extension(&self.link);
+            }
+            Act::Consent => self.consent(),
             Act::ColorPicker => {
                 self.close(false);
                 crate::pick::colour(&self.link);
@@ -1099,7 +1109,8 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Words | Field::Engine | Field::Github => self.set_field(None),
+            Field::Name | Field::Words | Field::Engine | Field::Github | Field::ExtSetting(..) => self.set_field(None),
+            Field::Ext(n, id) => self.typed_for(n, id, true),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -1122,6 +1133,7 @@ impl App {
                 let name = feeds::github_user(&t).to_string();
                 self.set(|c| c.feeds.github = name)
             }
+            Field::ExtSetting(n, key) => self.typed_setting(n, key, &t),
             _ => {}
         }
     }

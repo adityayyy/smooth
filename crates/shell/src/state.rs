@@ -1,4 +1,5 @@
 //! Everything the interface can show, and everything it can ask for.
+use crate::ext::{Do, Exts, Tap};
 use crate::ui::Badge;
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Maker, Phase};
@@ -7,6 +8,8 @@ use smooth_core::color::{Color, Contrast, Palette};
 use smooth_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, Config, Corner, DateShows, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
 use smooth_core::date::{countdown, Date};
 use smooth_core::edit::TextBox;
+use smooth_core::ext::manifest::SettingKind;
+use smooth_core::ext::Name;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::habits::Habits;
 use smooth_core::i18n::{self, tr};
@@ -59,6 +62,8 @@ pub enum What {
     Note,
     Settings(Page),
     Welcome(u8),
+    /// What an extension wants to be allowed.
+    Consent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +131,8 @@ pub enum Menu {
     /// One from the list of those that take the most, and the question before it is ended. The list may look different by then.
     Program(os::stats::Process),
     End(os::stats::Process),
+    /// The question before an extension is removed.
+    Forget(Name),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,12 +151,28 @@ pub enum Page {
     Keys,
     Ai,
     Feeds,
+    Extensions,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 14] =
-        [Page::General, Page::Look, Page::Bar, Page::Islands, Page::Apps, Page::Home, Page::Quick, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 15] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Islands,
+        Page::Apps,
+        Page::Home,
+        Page::Quick,
+        Page::Search,
+        Page::Alerts,
+        Page::Keys,
+        Page::Ai,
+        Page::Feeds,
+        Page::Extensions,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,6 +208,10 @@ pub enum Field {
     Clips,
     /// The search in the settings.
     Find,
+    /// One in a view of an extension, see `ext::mark`.
+    Ext(Name, u64),
+    /// A setting of an extension, by its key.
+    ExtSetting(Name, Name),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +228,8 @@ pub enum Slide {
     Recent,
     Distance,
     Size,
+    /// One in a view of an extension.
+    Ext(Name, u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,6 +428,16 @@ pub enum Act {
     /// Ask for a new version now.
     LookForUpdate,
     Update,
+    /// Something in a view of an extension.
+    Tap(Tap),
+    Extension(Name, Do),
+    /// Choose the folder of an extension.
+    AddExtension,
+    /// One from the list.
+    AddListed(String),
+    LookAtList,
+    /// Let the extension in that is being shown.
+    Consent,
     ColorPicker,
     Quit,
     RestartExplorer,
@@ -409,6 +448,10 @@ pub enum IconRef {
     Glyph(char),
     App(String),
     File(String),
+    /// An emoji or a few letters.
+    Mark(String),
+    /// That of an extension.
+    Extension(Name),
 }
 
 #[derive(Clone)]
@@ -417,10 +460,21 @@ pub struct Hit {
     pub sub: String,
     pub icon: IconRef,
     pub act: Act,
+    /// What choosing it does, where that is neither opening nor copying.
+    pub verb: String,
     pub kind: &'static str,
     /// Further things to do: glyph, name, action.
     pub more: Vec<(char, &'static str, Act)>,
     pub score: i32,
+}
+impl Hit {
+    pub fn verb(&self) -> &str {
+        match &self.act {
+            _ if !self.verb.is_empty() => &self.verb,
+            Act::Copy(_) => tr("Copy"),
+            _ => tr("Open"),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -796,6 +850,7 @@ pub struct State {
     pub installed: bool,
     /// How far the settings were moved from the middle of the screen.
     pub settings_at: (f32, f32),
+    pub exts: Exts,
 }
 
 /// A screen, as the settings list it.
@@ -975,6 +1030,7 @@ impl State {
             autostart: false,
             installed: false,
             settings_at: (0.0, 0.0),
+            exts: Exts::default(),
         }
     }
     /// Whether things move, or are where they belong at once.
@@ -1001,6 +1057,11 @@ impl State {
         }
         let look = &self.cfg.look;
         self.pal = Palette::new(dark, accent, look.tint);
+        if let Some((_, t)) = self.exts.theme() {
+            if let Some(c) = if dark { &t.dark } else { &t.light } {
+                c.apply(&mut self.pal);
+            }
+        }
         let line = match look.border {
             Border::Normal => return,
             Border::Clear if dark => Color::WHITE.alpha(0.45),
@@ -1008,6 +1069,16 @@ impl State {
             Border::Off => Color::WHITE.alpha(0.0),
         };
         self.pal.rim = (line, line.alpha(line.a * 0.6));
+    }
+    /// How round corners are, where 1 is usual. A theme goes first.
+    pub fn corners(&self) -> f32 {
+        self.exts.theme().and_then(|t| t.1.corners).unwrap_or(self.cfg.look.corners) / 100.0
+    }
+    pub fn shadows(&self) -> f32 {
+        self.exts.theme().and_then(|t| t.1.shadows).unwrap_or(self.cfg.look.shadows) / 100.0
+    }
+    pub fn font(&self) -> &str {
+        self.exts.theme().and_then(|t| t.1.font.as_deref()).unwrap_or(&self.cfg.look.font)
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
@@ -1035,7 +1106,21 @@ impl State {
     }
     /// Whether dots stand for what is typed here.
     pub fn masked(&self, f: Field) -> bool {
-        f == Field::WifiPassword && !self.wifi_show
+        match f {
+            Field::WifiPassword => !self.wifi_show,
+            f => self.secret(f),
+        }
+    }
+    /// Whether what is typed here must not leave the field again.
+    pub fn secret(&self, f: Field) -> bool {
+        match f {
+            Field::WifiPassword => true,
+            Field::ExtSetting(n, key) => self.setting_kind(n, key) == Some(SettingKind::Secret),
+            _ => false,
+        }
+    }
+    pub fn setting_kind(&self, n: Name, key: Name) -> Option<SettingKind> {
+        self.exts.get(n)?.manifest.setting(key.as_str()).map(|s| s.kind)
     }
     /// The time at `secs` as the bar shows it.
     pub fn bar_clock(&self, secs: i64) -> String {
